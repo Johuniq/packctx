@@ -152,7 +152,7 @@ jobs:
           crate=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           test "$crate" = "${TAG#v}" || { echo "Cargo.toml says $crate but the tag is $TAG"; exit 1; }
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
 
