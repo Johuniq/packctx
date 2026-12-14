@@ -1,0 +1,39 @@
+{
+  "name": "packctx",
+  "version": "0.0.0",
+  "description": "Pack a repository into a token-budgeted, task-ranked context bundle for LLMs. Includes an MCP server for AI agents.",
+  "bin": {
+    "packctx": "bin/packctx.js"
+  },
+  "files": [
+    "bin",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
+  ],
+  "optionalDependencies": {},
+  "engines": {
+    "node": ">=16"
+  },
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/johuniq/packctx.git"
+  },
+  "homepage": "https://github.com/johuniq/packctx#readme",
+  "bugs": "https://github.com/johuniq/packctx/issues",
+  "keywords": [
+    "llm",
+    "context",
+    "mcp",
+    "model-context-protocol",
+    "ai-agents",
+    "claude",
+    "cli",
+    "tree-sitter",
+    "repomix"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -1,0 +1,296 @@
+name: Release
+
+# Builds, packages and publishes everything for one tag. Called by
+# release-please.yml after a release PR is merged; can also be run by hand
+# (Actions -> Release -> Run workflow) to rebuild a tag or cut a pre-release.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Tag to release (e.g. v0.1.0)"
+        required: true
+        type: string
+      prerelease:
+        description: "Mark as pre-release (skips crates.io, npm, Homebrew, winget)"
+        required: false
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release (e.g. v0.1.0)"
+        required: true
+        type: string
+      prerelease:
+        description: "Mark as pre-release (skips crates.io, npm, Homebrew, winget)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # macOS
+          - { target: x86_64-apple-darwin, os: macos-latest, archive: tar.gz }
+          - { target: aarch64-apple-darwin, os: macos-latest, archive: tar.gz }
+          # Linux: static musl builds are what installers, Homebrew, .deb and .rpm use;
+          # glibc builds back `cargo binstall` and the npm packages.
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, archive: tar.gz, musl: true }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm, archive: tar.gz, musl: true }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest, archive: tar.gz }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm, archive: tar.gz }
+          # Windows
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, archive: zip }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Install musl tools
+        if: matrix.musl
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - name: Install packaging tools
+        if: matrix.musl
+        run: |
+          cargo install cargo-deb --version 3.8.0 --locked
+          cargo install cargo-generate-rpm --version 0.21.1 --locked
+
+      - name: Build packctx
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Smoke test the binary
+        if: matrix.target != 'x86_64-apple-darwin'
+        run: |
+          bin="target/${{ matrix.target }}/release/packctx"
+          [ "${{ matrix.os }}" = "windows-latest" ] && bin="$bin.exe"
+          "$bin" --version
+          "$bin" . -q -b 4k > /dev/null
+
+      - name: Check Linux musl binary is static
+        if: matrix.musl
+        run: |
+          b="target/${{ matrix.target }}/release/packctx"
+          readelf -h "$b" > /dev/null
+          if readelf -lW "$b" | grep INTERP || readelf -dW "$b" | grep NEEDED; then
+            echo "::error::${{ matrix.target }} binary is not statically linked"
+            exit 1
+          fi
+
+      - name: Package deb and rpm
+        if: matrix.musl
+        run: |
+          cargo deb --no-build --target ${{ matrix.target }}
+          cargo generate-rpm --target ${{ matrix.target }} --payload-compress gzip
+
+      - name: Package (Unix)
+        if: matrix.os != 'windows-latest'
+        run: |
+          d="target/${{ matrix.target }}/release"
+          cp LICENSE-MIT LICENSE-APACHE README.md "$d/"
+          tar -czvf "packctx-${{ matrix.target }}.${{ matrix.archive }}" -C "$d" packctx LICENSE-MIT LICENSE-APACHE README.md
+
+      - name: Package (Windows)
+        if: matrix.os == 'windows-latest'
+        run: |
+          d="target/${{ matrix.target }}/release"
+          cp LICENSE-MIT LICENSE-APACHE README.md "$d/"
+          (cd "$d" && 7z a "$GITHUB_WORKSPACE/packctx-${{ matrix.target }}.${{ matrix.archive }}" packctx.exe LICENSE-MIT LICENSE-APACHE README.md)
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packctx-${{ matrix.target }}
+          path: packctx-${{ matrix.target }}.${{ matrix.archive }}
+
+      - name: Upload deb and rpm
+        if: matrix.musl
+        uses: actions/upload-artifact@v7
+        with:
+          name: packages-${{ matrix.target }}
+          path: |
+            target/${{ matrix.target }}/debian/*.deb
+            target/${{ matrix.target }}/generate-rpm/*.rpm
+
+  release:
+    name: Create release
+    needs: [build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Tag must match Cargo.toml version
+        if: ${{ !inputs.prerelease }}
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          crate=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          test "$crate" = "${TAG#v}" || { echo "Cargo.toml says $crate but the tag is $TAG"; exit 1; }
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Flatten artifacts
+        run: |
+          mkdir -p release
+          find artifacts -type f \( -name "*.tar.gz" -o -name "*.zip" -o -name "*.deb" -o -name "*.rpm" \) -exec cp {} release/ \;
+
+      # Stable download names, e.g. .../releases/latest/download/packctx_amd64.deb
+      - name: Create version-agnostic package names
+        run: |
+          cd release
+          for a in amd64 arm64; do
+            for f in packctx_*_"${a}".deb; do [ -f "$f" ] && cp "$f" "packctx_${a}.deb"; done
+          done
+          for a in x86_64 aarch64; do
+            for f in packctx-[0-9]*."${a}".rpm; do [ -f "$f" ] && cp "$f" "packctx.${a}.rpm"; done
+          done
+          ls -l
+
+      - name: Create checksums
+        run: |
+          cd release
+          sha256sum -- * > checksums.txt
+          cat checksums.txt
+
+      - name: Upload release assets
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          tag_name: ${{ inputs.tag }}
+          files: release/*
+          prerelease: ${{ inputs.prerelease }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  publish-crate:
+    name: Publish to crates.io
+    needs: [release]
+    if: ${{ !inputs.prerelease }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo publish --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  publish-npm:
+    name: Publish to npm
+    needs: [release]
+    if: ${{ !inputs.prerelease }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - name: Download release binaries
+        run: |
+          set -euo pipefail
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin x86_64-pc-windows-msvc; do
+            mkdir -p "dist/$target" tmp
+            case "$target" in
+              *windows*)
+                gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "packctx-$target.zip" --dir tmp
+                unzip -q -o "tmp/packctx-$target.zip" -d "dist/$target" ;;
+              *)
+                gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "packctx-$target.tar.gz" --dir tmp
+                tar -xzf "tmp/packctx-$target.tar.gz" -C "dist/$target" ;;
+            esac
+          done
+      - name: Build npm packages
+        run: node npm/scripts/prepare-npm.mjs --version "${TAG#v}" --bin-dir dist --out npm/dist | tee npm-dirs.txt
+      - name: Publish (platform packages first, launcher last)
+        run: |
+          set -euo pipefail
+          while read -r dir; do
+            (cd "$dir" && npm publish --provenance --access public)
+          done < npm-dirs.txt
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  homebrew:
+    name: Update Homebrew tap
+    needs: [release]
+    if: ${{ !inputs.prerelease }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+      - name: Generate formula from release checksums
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern checksums.txt
+          packaging/homebrew/generate-formula.sh "$TAG" checksums.txt > packctx.rb
+          cat packctx.rb
+      - name: Push to homebrew-tap
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          CONTENT=$(base64 -w 0 packctx.rb)
+          SHA=$(gh api "repos/${GITHUB_REPOSITORY_OWNER}/homebrew-tap/contents/Formula/packctx.rb" --jq '.sha' 2>/dev/null || echo "")
+          if [ -n "$SHA" ]; then
+            gh api -X PUT "repos/${GITHUB_REPOSITORY_OWNER}/homebrew-tap/contents/Formula/packctx.rb" \
+              -f message="packctx ${TAG#v}" -f content="$CONTENT" -f sha="$SHA"
+          else
+            gh api -X PUT "repos/${GITHUB_REPOSITORY_OWNER}/homebrew-tap/contents/Formula/packctx.rb" \
+              -f message="packctx ${TAG#v}" -f content="$CONTENT"
+          fi
+
+  winget:
+    name: Update winget manifest
+    needs: [release]
+    if: ${{ !inputs.prerelease }}
+    runs-on: ubuntu-latest
+    # The first version must be submitted to microsoft/winget-pkgs by hand
+    # (see docs/RELEASING.md). Until then this job fails; it must not fail the release.
+    continue-on-error: true
+    steps:
+      # Pinned to a commit, not the v2 tag (same pin rtk uses).
+      - uses: vedantmgoyal9/winget-releaser@a43926ed822e5a076ac8a81e0a794915cbad51d1 # 2026-03-14
+        with:
+          identifier: johuniq.packctx
+          version: ${{ inputs.tag }}
+          installers-regex: 'packctx-x86_64-pc-windows-msvc\.zip$'
+          token: ${{ secrets.WINGET_TOKEN }}
+          release-tag: ${{ inputs.tag }}

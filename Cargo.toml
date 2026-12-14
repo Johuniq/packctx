@@ -1,0 +1,83 @@
+[package]
+name = "packctx"
+version = "0.1.0"
+edition = "2024"
+authors = ["Johuniq Labs"]
+rust-version = "1.90"
+description = "Pack a repository into a token-budgeted, task-ranked context bundle for LLMs, with tree-sitter symbol maps and import-graph ranking."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/johuniq/packctx"
+homepage = "https://github.com/johuniq/packctx"
+readme = "README.md"
+keywords = ["llm", "context", "cli", "tree-sitter", "ai-agents"]
+categories = ["command-line-utilities", "development-tools"]
+exclude = ["/.github", "/packaging", "/docs", "/install.sh", "/install.ps1", "/tests/fixtures"]
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }{ archive-suffix }"
+bin-dir = "{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
+
+[package.metadata.deb]
+maintainer = "Johuniq Labs <johuniq@users.noreply.github.com>"
+copyright = "2026 Johuniq Labs"
+license-file = ["LICENSE-MIT", "0"]
+extended-description = "packctx packs a repository into a token-budgeted, task-ranked context bundle for LLMs, with tree-sitter symbol outlines and import-graph ranking. Includes an MCP server."
+section = "devel"
+priority = "optional"
+assets = [
+    ["target/release/packctx", "usr/bin/", "755"],
+    ["README.md", "usr/share/doc/packctx/README.md", "644"],
+    ["LICENSE-MIT", "usr/share/doc/packctx/LICENSE-MIT", "644"],
+    ["LICENSE-APACHE", "usr/share/doc/packctx/LICENSE-APACHE", "644"],
+]
+
+[package.metadata.generate-rpm]
+assets = [
+    { source = "target/release/packctx", dest = "/usr/bin/packctx", mode = "755" },
+    { source = "README.md", dest = "/usr/share/doc/packctx/README.md", mode = "644", doc = true },
+    { source = "LICENSE-MIT", dest = "/usr/share/doc/packctx/LICENSE-MIT", mode = "644", doc = true },
+    { source = "LICENSE-APACHE", dest = "/usr/share/doc/packctx/LICENSE-APACHE", mode = "644", doc = true },
+]
+
+[lib]
+name = "packctx"
+path = "src/lib.rs"
+
+[[bin]]
+name = "packctx"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env", "wrap_help"] }
+clap_complete = "4"
+ignore = "0.4"
+rayon = "1"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tiktoken-rs = "0.12"
+toml = "1"
+tree-sitter = "0.27"
+tree-sitter-go = "0.25"
+tree-sitter-java = "0.23"
+tree-sitter-javascript = "0.25"
+tree-sitter-python = "0.25"
+tree-sitter-rust = "0.24"
+tree-sitter-typescript = "0.23"
+
+[dev-dependencies]
+assert_cmd = "2"
+predicates = "3"
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+opt-level = 3
+panic = "abort"
